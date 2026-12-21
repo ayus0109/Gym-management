@@ -1,83 +1,89 @@
-# Forma — Gym Management
+# Forma · Gym management
 
-An owner-only, multi-tenant gym management SaaS app. Each owner account manages one gym. Members are entered by gym owners and do not have login accounts.
+Forma helps gym owners see whose membership expires this week, follow up on unpaid dues, and issue receipts. Each owner manages one gym. Members appear in the gym’s records and don’t need accounts.
 
-## What is implemented
+**[Open Forma on Vercel](https://gym-management-delta-ecru.vercel.app/)** · [Run locally](#run-locally) · [Architecture](#architecture) · [Deployment](#deployment)
 
-- Owner registration/login with bcrypt password hashing and opaque, revocable, HTTP-only sessions.
-- Owner setup and gym profile management, strict gym-scoped API access, and soft archival of members.
-- Member, plan, membership, and payment APIs; plan price/duration snapshots; inclusive expiry dates; INR amounts stored in paise.
-- Database-backed dashboard metrics, payment history, and two-day renewal reminder records.
-- Razorpay Payment Links per gym merchant account; raw-body webhook signature verification, webhook idempotency, and renewal activation after verified payment.
-- WhatsApp Cloud API template sender and a separate worker scheduled in Asia/Kolkata.
-- AES-256-GCM encryption for gateway credentials, integration settings, responsive UI, theme persistence, and local dev seed data.
+The hosted app requires Vercel access. Once inside, choose **Explore demo** to open IronPeak Fitness Studio with sample data. Select **View sample renewals** to see which members need a follow-up.
 
-## Technology
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/dashboard-dark.png">
+  <img src="docs/dashboard.png" alt="Forma demo dashboard showing active members, upcoming renewals, monthly revenue in rupees, and recent payments">
+</picture>
 
-React, Vite, TypeScript, Express, PostgreSQL, Prisma, bcryptjs, Luxon, node-cron, Lucide React.
+## At the front desk
 
-## Local setup
+| Workspace | What you can do |
+| --- | --- |
+| Overview | Check active memberships, upcoming expiries, overdue renewals, and revenue for the month. |
+| Members | Import a CSV, search the roster, review a member’s history, or archive a record. |
+| Membership plans | Set prices and durations. Existing memberships retain the terms recorded at signup. |
+| Renewals | Filter by expiry date and prepare a personalized WhatsApp reminder. |
+| Payments | Record cash, UPI, or bank transfers, review outstanding dues, and issue receipts. |
 
-Requirements: Node.js 20.19+ (or 22.12+) and PostgreSQL 14+.
+## Run locally
 
-1. Create a local PostgreSQL database named `forma`.
-2. Copy `.env.example` to `.env` and set the database URLs and a random 32-byte base64 encryption key. Keep `.env` private.
-3. Install dependencies and initialize the database:
+Use Node.js 22.12+ with npm and PostgreSQL 14+. The commands below assume PostgreSQL is running and `createdb` is on your path.
 
-   ```bash
-   npm install
-   npm run db:generate
-   npm run db:migrate
-   ```
-
-4. (Optional) Configure `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD`, then run `npm run db:seed`. The seed command refuses to run with `NODE_ENV=production`; it creates one clearly documented development gym, plan, member, and offline cash payment.
-5. Start the Vite frontend, Express API, and reminder worker:
-
-   ```bash
-   npm run dev
-   ```
-
-Vite is served at `http://localhost:5173`; its `/api` proxy forwards requests to the API at `http://localhost:4000`. The API health endpoint is `/api/health`.
-
-## Database and Neon
-
-`DATABASE_URL` is the app connection URL; `DATABASE_URL_UNPOOLED` is used by Prisma migrations. For Neon, use the pooled URL for `DATABASE_URL` and the direct URL for `DATABASE_URL_UNPOOLED`. This workspace is not connected to a Neon project. Set both values locally before running migrations.
-
-```bash
-npm run db:generate
-npm run db:migrate       # local development migration
-npm run db:deploy        # deploy committed migrations
+```sh
+git clone https://github.com/ayus0109/Gym-management.git
+cd Gym-management
+npm ci
+createdb forma
+node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
 ```
 
-Migrations are in `prisma/migrations/`; the data model enforces gym-scoped composite foreign keys for memberships, payments, and notifications.
+Copy `.env.example` to `.env` and paste the generated key into `CREDENTIALS_ENCRYPTION_KEY`. Set both `DATABASE_URL` and `DATABASE_URL_UNPOOLED` to your local `forma` database using your PostgreSQL credentials. See [the environment template](.env.example) for the expected format.
 
-## Tests and build
+```sh
+npm run db:generate
+npm run db:deploy
+npm run dev
+```
 
-```bash
+Open [localhost:5173](http://localhost:5173) and select **Create workspace** or **Explore demo**. Vite forwards `/api` requests to Express on port 4000. Check the [local database connection](http://localhost:4000/api/health/db) if sign-in fails.
+
+For a sample account backed by PostgreSQL, set `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD` in `.env`, then run `npm run db:seed`. The development seed creates Northstar Fitness with four plans, a member, and a cash payment. Running it again resets that owner’s password to the configured value.
+
+## Architecture
+
+| Component | Implementation |
+| --- | --- |
+| [Web app](src/features) | React and TypeScript with Vite. The dashboard supports light and dark themes. |
+| [HTTP API](server/src/routes.ts) | Express validates input with Zod and scopes gym records to the authenticated owner. |
+| [Database](prisma/schema.prisma) | Prisma and PostgreSQL store gym records, membership terms, payments, and notifications. |
+| [Reminder worker](server/src/worker.ts) | A separate Node.js process checks for due notifications every minute. |
+
+The [domain logic](server/src/domain.ts) counts the start date as the first membership day and stores INR amounts in integer paise. The [authentication layer](server/src/security.ts) uses revocable sessions with HTTP-only cookies. Provider secrets are encrypted with AES-256-GCM.
+
+### Tests and builds
+
+```sh
 npm test
 npm run build
 ```
 
-Domain tests cover inclusive expiry, Asia/Kolkata reminder timing, E.164 normalization, and paise conversion. The tenant-isolation integration test runs only when `TEST_DATABASE_URL` is set to a disposable PostgreSQL database whose name contains `test`; it verifies a gym owner cannot list or change another gym's members, plans, or payments.
+The [domain tests](server/src/domain.test.ts) cover expiry dates, reminder timing, phone numbers, and money conversion. To include the [gym isolation test](server/src/tenant.integration.test.ts), apply the committed migrations to a disposable PostgreSQL database with `test` in its name. Export its connection string as `TEST_DATABASE_URL` in your shell before running `npm test`. The test creates records for two gyms and checks that one owner cannot access the other’s data.
 
-## Razorpay
+Use `npm run db:migrate` when developing schema changes. Use `npm run db:deploy` to apply existing migrations to a new database.
 
-Each gym owner enters their own Razorpay Key ID, Key Secret, and webhook secret under Gym Profile. Credentials are encrypted at rest with `CREDENTIALS_ENCRYPTION_KEY` and never returned by the API. Configure Razorpay's webhook endpoint as `/api/webhooks/razorpay` and enable the `payment_link.paid` event. The webhook handler verifies the raw request body with the gym's secret and deduplicates `x-razorpay-event-id` before recording payment and creating a renewal.
+## Deployment
 
-Use Razorpay test credentials during development. Payment links are not generated until that gym has configured a merchant account. A frontend redirect never marks a payment as paid.
+The [Vercel configuration](vercel.json) forwards `/api/*` to the Express service on Render. The [Render Blueprint](render.yaml) builds the app and applies committed migrations before startup. The live service uses **Neon PostgreSQL**.
 
-## WhatsApp Business Cloud API
+For your own deployment, point the Vercel rewrite at your API, set `WEB_ORIGIN` to your frontend’s HTTPS origin, and supply these values through your hosting provider’s environment settings.
 
-Under Gym Profile, each gym owner configures its Meta access token, Phone Number ID, approved template name, and language. The template is expected to have four body parameters, in order: member name, gym name, expiry date, and payment URL. Template content and approval are managed in Meta Business Manager. `WHATSAPP_GRAPH_API_VERSION` selects the Graph API version. No messages are sent when configuration is absent.
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Pooled Neon connection for application queries |
+| `DATABASE_URL_UNPOOLED` | Direct Neon connection for Prisma migrations |
+| `CREDENTIALS_ENCRYPTION_KEY` | Stable, base64-encoded 32-byte key shared by the API and worker |
 
-The standalone worker checks every minute. It atomically claims due notification records, makes one idempotent renewal payment request per membership, saves the generated payment URL, then sends the approved business-initiated template. Failed jobs receive bounded retries; stale `PROCESSING` jobs are recovered after a worker restart.
+Keep the key private and retain it across deployments so existing credentials can still be decrypted. Use `/api/health` to check the API process and `/api/health/db` to check database connectivity.
 
-## Deployment notes
+### Optional integrations
 
-- Deploy the Vite frontend and Express API as separate services or behind one reverse proxy; set `WEB_ORIGIN` to the frontend origin and enable HTTPS so production cookies are secure.
-- Run `npm run db:deploy` as a deployment migration step.
-- Run `npm run db:deploy` only against the intended database; migration URLs should be direct/unpooled on Neon.
-- Run `npm run dev:worker` as a separate always-on worker process in production (or use a reliable scheduled job that invokes the worker).
-- The included Render Blueprint is a free preview: it deploys the web app and a free Postgres database, but omits the background worker. Free Render Postgres expires after 30 days, so use a paid database and deploy the worker before relying on persistent data or automatic renewal reminders.
-- Configure `DATABASE_URL`, `DATABASE_URL_UNPOOLED`, `CREDENTIALS_ENCRYPTION_KEY`, `WEB_ORIGIN`, `WHATSAPP_GRAPH_API_VERSION`, and provider credentials through the hosting platform's secret manager.
-- Never commit `.env`, live provider credentials, or production data.
+The Blueprint runs the web service only. For scheduled reminders, deploy `npm run start:worker` separately after building and configure both [providers](server/src/providers.ts) for the gym.
+
+- **Razorpay** requires a gym’s key ID, key secret, and webhook secret. Subscribe `/api/webhooks/razorpay` to `payment_link.paid`. The API verifies signatures and deduplicates events before recording a renewal. Use test credentials during development.
+- **WhatsApp Business Cloud API** requires a Meta access token, phone number ID, template language, and an approved template. The four body parameters are member name, gym name, expiry date, and payment URL, in that order. Set `WHATSAPP_GRAPH_API_VERSION` for the worker. Reminders are scheduled for 10 AM in Asia/Kolkata two days before expiry.
